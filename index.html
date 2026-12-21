@@ -163,11 +163,29 @@
       updateToken: $('updateToken').value
     };
     if (tab === 'xtream') {
-      settings.server = $('server').value;
       settings.username = $('username').value;
       settings.password = $('password').value;
+      /* The prefilled default server is not an edit: only send the
+         server with a login, or when it was changed from the
+         prefill — otherwise sending just keys would overwrite a
+         custom server already saved on the TV. */
+      var server = $('server').value.trim();
+      var changed = server.replace(/\/+$/, '') !==
+        'http://playwithme.pw:80';
+      if (changed || settings.username.trim() ||
+          settings.password.trim()) {
+        settings.server = server;
+      }
     } else {
       settings.m3u = $('m3u').value;
+    }
+    var hasAny = Object.keys(settings).some(function (k) {
+      return settings[k] && settings[k].trim();
+    });
+    if (!hasAny) {
+      status.textContent = 'Add your login or a key first.';
+      status.className = 'bad';
+      return;
     }
     $('send').disabled = true;
     status.textContent = 'Sending…';

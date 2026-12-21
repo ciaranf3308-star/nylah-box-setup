@@ -107,6 +107,11 @@
       password: $('password').value,
       tmdb: $('tmdb').value, gpt: $('gpt').value
     };
+    if ($('with-token').checked && !$('updateToken').value.trim()) {
+      status.textContent = 'Add the update token, or turn it off.';
+      status.className = 'bad';
+      return;
+    }
     if ($('with-token').checked) keys.updateToken = $('updateToken').value;
     $('make').disabled = true;
     status.textContent = 'Locking…';

@@ -32,6 +32,46 @@
     return null;
   }
 
+  /* Hard 8s cap (AbortController + race): the bundle check runs
+     under the boot splash and must never hang it. */
+  function fetchWithTimeout(f, url, opts, timeoutMs) {
+    opts = opts || {};
+    var controller = null, timer = null, timedOut = false;
+    var fetchOpts = {}, k;
+    for (k in opts) fetchOpts[k] = opts[k];
+    if (!fetchOpts.signal && typeof AbortController !== 'undefined') {
+      try {
+        controller = new AbortController();
+        fetchOpts.signal = controller.signal;
+      } catch (e) { controller = null; }
+    }
+    var timeout = new Promise(function (resolve, reject) {
+      timer = setTimeout(function () {
+        timedOut = true;
+        if (controller) { try { controller.abort(); } catch (e) {} }
+        var err = new Error('timeout');
+        err.nbTimeout = true;
+        reject(err);
+      }, timeoutMs || 8000);
+    });
+    var request;
+    try { request = Promise.resolve(f(url, fetchOpts)); }
+    catch (e) { request = Promise.reject(e); }
+    request.catch(function () {});
+    return Promise.race([request, timeout]).then(function (res) {
+      clearTimeout(timer);
+      return res;
+    }, function (err) {
+      clearTimeout(timer);
+      if (timedOut && !(err && err.nbTimeout)) {
+        var tagged = new Error('timeout');
+        tagged.nbTimeout = true;
+        throw tagged;
+      }
+      throw err;
+    });
+  }
+
   function sanitizeBundleKeys(input) {
     var out = {};
     if (!input || typeof input !== 'object') return out;
@@ -74,6 +114,26 @@
     var clean = sanitizeBundleKeys(keys);
     var login = (keys && keys.includeLogin === false)
       ? null : sanitizeLogin(keys);
+    /* Login completeness: including a login means server +
+       username + password, all of it. A half login silently
+       dropped here becomes a family TV that cannot log in. */
+    if (keys && keys.includeLogin === true) {
+      var serverIn = sanitizeServer(keys);
+      var userIn = keys && typeof keys.username === 'string'
+        ? keys.username.trim() : '';
+      var passIn = keys && typeof keys.password === 'string'
+        ? keys.password.trim() : '';
+      {
+        if (!serverIn) {
+          return Promise.reject(new Error(
+            'Add the provider server, or turn the login off.'));
+        }
+        if (!userIn || !passIn) {
+          return Promise.reject(new Error(
+            'Add both username and password, or turn the login off.'));
+        }
+      }
+    }
     if (!Object.keys(clean).length && !login) {
       return Promise.reject(new Error('Add at least one key.'));
     }
@@ -91,10 +151,14 @@
      autofill server + username + password (PIN is the consent).
      No login (mum variant): keys only, bundle server prefills the
      login form only when no server is saved yet. */
-  function applyUnlock(currentSettings, unlockResult) {
+  function applyUnlock(currentSettings, unlockResult, opts) {
     var out = {};
     var keys = sanitizeBundleKeys(unlockResult && unlockResult.keys);
     Object.keys(keys).forEach(function (k) { out[k] = keys[k]; });
+    /* Advanced re-entry (keysOnly): re-entering the PIN to edit
+       settings must never overwrite the login on the TV — mum may
+       have changed hers since the bundle was made. */
+    if (opts && opts.keysOnly) return out;
     var server = sanitizeServer(unlockResult);
     var login = sanitizeLogin(unlockResult);
     if (login) {
@@ -155,17 +219,43 @@
       obj.envelope);
   }
 
-  /* App side: fetch the bundle if this build carries one. */
-  function loadBundle(opts) {
+  /* App side: fetch the bundle if this build carries one.
+     Corrupt vs absent: the family build also ships a marker file
+     (family-bundle.marker). Marker present + bundle missing/bad =
+     a family build whose bundle is corrupt — that must surface as
+     an error, never silently become normal (unlocked) mode.
+     No marker + no bundle = the normal main build. */
+  var MARKER_URL = 'family-bundle.marker';
+  function loadBundleState(opts) {
     opts = opts || {};
     var f = fetchOr(opts.fetch);
-    if (!f) return Promise.resolve(null);
-    return f(opts.url || 'family-bundle.json').then(function (res) {
-      if (!res || !res.ok) return null;
-      return res.json();
-    }).then(function (obj) {
-      return isBundle(obj) ? obj : null;
-    }).catch(function () { return null; });
+    if (!f) return Promise.resolve({ state: 'absent', bundle: null });
+    var bundleUrl = opts.url || 'family-bundle.json';
+    var markerUrl = opts.markerUrl || MARKER_URL;
+    return fetchWithTimeout(f, bundleUrl, {}, opts.timeoutMs)
+      .then(function (res) {
+        if (!res || !res.ok) return null;
+        return res.json();
+      })
+      .then(function (obj) {
+        return isBundle(obj) ? obj : null;
+      })
+      .catch(function () { return null; })
+      .then(function (bundle) {
+        if (bundle) return { state: 'present', bundle: bundle };
+        return fetchWithTimeout(f, markerUrl, {}, opts.timeoutMs)
+          .then(function (res) {
+            return (res && res.ok)
+              ? { state: 'corrupt', bundle: null }
+              : { state: 'absent', bundle: null };
+          })
+          .catch(function () {
+            return { state: 'absent', bundle: null };
+          });
+      });
+  }
+  function loadBundle(opts) {
+    return loadBundleState(opts).then(function (r) { return r.bundle; });
   }
 
   function isUnlocked(storage) {
@@ -189,11 +279,18 @@
     var s = storageOr(storage), rec = null;
     try { rec = JSON.parse(s && s.getItem(ATTEMPTS_KEY) || 'null'); }
     catch (e) { rec = null; }
-    if (!rec) return { count: 0, lockedUntil: 0, locked: false };
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+      return { count: 0, lockedUntil: 0, locked: false };
+    }
     var at = now || Date.now();
-    return { count: rec.count || 0, lockedUntil: rec.lockedUntil || 0,
-      locked: at < (rec.lockedUntil || 0),
-      retryInMs: Math.max(0, (rec.lockedUntil || 0) - at) };
+    var count = (typeof rec.count === 'number' && isFinite(rec.count) &&
+      rec.count > 0) ? Math.floor(rec.count) : 0;
+    var lockedUntil = (typeof rec.lockedUntil === 'number' &&
+      isFinite(rec.lockedUntil) && rec.lockedUntil > 0)
+      ? rec.lockedUntil : 0;
+    return { count: count, lockedUntil: lockedUntil,
+      locked: at < lockedUntil,
+      retryInMs: Math.max(0, lockedUntil - at) };
   }
   function recordFailure(storage, now) {
     var s = storageOr(storage), at = now || Date.now();
@@ -252,6 +349,8 @@
     createBundle: createBundle,
     isBundle: isBundle,
     loadBundle: loadBundle,
+    loadBundleState: loadBundleState,
+    MARKER_URL: MARKER_URL,
     isUnlocked: isUnlocked,
     setUnlocked: setUnlocked,
     lockoutState: lockoutState,
