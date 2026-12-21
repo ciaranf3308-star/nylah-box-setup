@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nylah Box PIN bundle</title>
+<style>
+  :root{--bg:#1d070d;--card:#2a0d16;--rose:#e56b87;--text:#f8f1f2;
+    --muted:#d8b8bf;--dim:#a98a90}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI",Roboto,sans-serif;
+    padding:28px 20px 48px}
+  main{max-width:560px;margin:0 auto}
+  h1{font-family:Georgia,serif;font-weight:400;font-size:40px;margin:0 0 4px}
+  .sub{color:var(--muted);margin:0 0 26px;font-size:17px}
+  label{display:block;font-size:14px;color:var(--muted);margin:14px 0 6px}
+  input{width:100%;padding:15px 16px;border-radius:14px;font-size:17px;
+    color:var(--text);background:var(--card);
+    border:1px solid rgba(255,255,255,.12)}
+  input:focus{outline:2px solid var(--rose);border-color:transparent}
+  .check{display:flex;gap:12px;align-items:flex-start;margin-top:20px;
+    font-size:16px;color:var(--muted)}
+  .check input{width:auto;margin-top:3px}
+  button.primary{width:100%;margin-top:34px;padding:19px;border:0;
+    border-radius:999px;font-size:19px;font-weight:700;cursor:pointer;
+    background:var(--rose);color:#2a0a12}
+  button.primary:disabled{opacity:.5}
+  #status{margin-top:18px;font-size:17px;color:var(--muted);min-height:24px}
+  #status.bad{color:#ff9db1}
+  #status.ok{color:#9fe8b1}
+</style>
+</head>
+<body>
+<main>
+  <h1>PIN bundle</h1>
+  <p class="sub">Login + keys, locked with a PIN. This device only.</p>
+
+  <label for="server">Provider server</label>
+  <input id="server" type="url" autocomplete="off"
+    value="http://playwithme.pw:80">
+
+  <label class="check">
+    <input type="checkbox" id="with-login" checked>
+    <span>Include provider login. Off = she enters her own.</span>
+  </label>
+  <div id="login-fields">
+    <label for="username">Username</label>
+    <input id="username" type="text" autocomplete="off">
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="off">
+  </div>
+
+  <label for="tmdb">TMDB API key</label>
+  <input id="tmdb" type="password" autocomplete="off">
+  <label for="gpt">GPT key (OpenAI)</label>
+  <input id="gpt" type="password" autocomplete="off">
+
+  <label class="check">
+    <input type="checkbox" id="with-token">
+    <span>Include update token.</span>
+  </label>
+  <div id="token-field" hidden>
+    <label for="updateToken">Update token</label>
+    <input id="updateToken" type="password" autocomplete="off">
+  </div>
+
+  <label for="pin">6-digit PIN</label>
+  <input id="pin" type="password" inputmode="numeric" maxlength="6"
+    autocomplete="off" placeholder="••••••">
+  <label for="pin2">PIN again</label>
+  <input id="pin2" type="password" inputmode="numeric" maxlength="6"
+    autocomplete="off" placeholder="••••••">
+
+  <button class="primary" id="make" type="button">Download bundle</button>
+  <p id="status" role="status"></p>
+</main>
+<script src="setup-crypto.js"></script>
+<script src="family.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  $('with-token').addEventListener('change', function () {
+    $('token-field').hidden = !$('with-token').checked;
+  });
+  $('with-login').addEventListener('change', function () {
+    $('login-fields').hidden = !$('with-login').checked;
+  });
+  $('make').addEventListener('click', function () {
+    var status = $('status');
+    var pin = $('pin').value;
+    if (!/^\d{6}$/.test(pin)) {
+      status.textContent = 'PIN must be 6 digits.';
+      status.className = 'bad';
+      return;
+    }
+    if (pin !== $('pin2').value) {
+      status.textContent = 'PINs do not match.';
+      status.className = 'bad';
+      return;
+    }
+    var keys = {
+      server: $('server').value,
+      includeLogin: $('with-login').checked,
+      username: $('username').value,
+      password: $('password').value,
+      tmdb: $('tmdb').value, gpt: $('gpt').value
+    };
+    if ($('with-token').checked) keys.updateToken = $('updateToken').value;
+    $('make').disabled = true;
+    status.textContent = 'Locking…';
+    status.className = '';
+    window.NB.Family.createBundle(keys, pin).then(function (bundle) {
+      var blob = new Blob([JSON.stringify(bundle, null, 2)],
+        { type: 'application/json' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'family-bundle.json';
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+      status.textContent = 'Downloaded. Keep it private.';
+      status.className = 'ok';
+    }).catch(function (e) {
+      status.textContent = e.message || 'Could not make the bundle.';
+      status.className = 'bad';
+    }).then(function () { $('make').disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>
